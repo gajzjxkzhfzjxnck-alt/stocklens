@@ -90,6 +90,32 @@ details.news-box summary{cursor:pointer;font-size:12px;color:var(--muted);margin
 .rs-table .up{color:var(--bull);} .rs-table .down{color:var(--bear);}
 .rs-table tr:last-child td{border-bottom:none;}
 .rs-note{font-size:12px;color:var(--muted);margin:6px 2px 0;}
+/* 主动提醒 */
+.pa-box{background:var(--paper-2);border:1px solid var(--line);border-left:4px solid var(--signal);border-radius:12px;padding:14px 18px 6px;margin-bottom:8px;}
+.pa-sub{font-family:"Space Grotesk";font-size:14px;font-weight:600;margin:6px 0 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.pa-sub .cnt{font-size:12px;font-weight:500;color:var(--muted);background:var(--line-soft);padding:1px 8px;border-radius:20px;}
+.pa-sub .hint{font-family:"Inter","PingFang SC",sans-serif;font-size:12px;font-weight:500;color:var(--muted);}
+.pa-item{border-top:1px dashed var(--line-soft);padding:9px 0;}
+.pa-item:first-of-type{border-top:none;}
+.pa-item .row-head .px{font-size:13.5px;}
+.pa-line{font-size:13px;color:var(--ink-soft);margin-top:3px;}
+.pa-line.act{color:var(--bull);font-weight:600;}
+.pa-line.act.recalc{color:var(--signal);}
+.pa-line.muted{color:var(--muted);font-size:12px;}
+.pa-none{font-size:13px;color:var(--muted);padding:2px 0 10px;}
+.pa-warn{color:var(--amber);font-weight:600;}
+.chip{font-size:11px;padding:1px 7px;border-radius:20px;font-weight:600;white-space:nowrap;background:var(--neutral-soft);color:var(--neutral);}
+.chip-new{background:var(--signal-soft);color:var(--signal);}
+.chip-ok{background:var(--bull-soft);color:var(--bull);}
+.chip-tbd{background:var(--amber-soft);color:var(--amber);}
+.cal-table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:8px;}
+.cal-table td{padding:6px 8px;border-top:1px dashed var(--line-soft);vertical-align:top;}
+.cal-table tr:first-child td{border-top:none;}
+.cal-table td.d{font-family:"Space Grotesk";font-weight:600;white-space:nowrap;}
+.cal-table td.left{white-space:nowrap;color:var(--muted);font-size:12px;}
+.cal-table a{color:var(--signal);text-decoration:none;font-size:12px;}
+.pa-foot{font-size:11.5px;color:var(--muted);margin:2px 2px 18px;}
+@media (max-width:600px){.cal-table td.left{display:none;}}
 </style>
 <style>html.static button{display:none!important}</style>
 </head>
@@ -141,7 +167,8 @@ function render(b) {
     <div class="stat-card"><div class="k">监控股票</div><div class="v">${b.stats.total}</div></div>
     <div class="stat-card"><div class="k">🔔 预警</div><div class="v warn">${b.stats.stale}</div></div>
     <div class="stat-card"><div class="k">💰 买点触发</div><div class="v buy">${b.stats.buy_triggers}</div></div>` +
-    (b.stats.stock_drops != null ? `<div class="stat-card"><div class="k">🔍 个股原因下跌</div><div class="v warn">${b.stats.stock_drops}</div></div>` : '');
+    (b.stats.stock_drops != null ? `<div class="stat-card"><div class="k">🔍 个股原因下跌</div><div class="v warn">${b.stats.stock_drops}</div></div>` : '') +
+    (b.stats.proactive != null ? `<div class="stat-card"><div class="k">🧭 主动提醒</div><div class="v" style="color:var(--signal)">${b.stats.proactive}</div></div>` : '');
 
   const isBuy = i => (i.scan && i.scan.reasons || []).some(r => r.includes('💰'));
   const alerts = b.items.filter(i => i.scan && i.scan.status === 'stale');
@@ -149,7 +176,7 @@ function render(b) {
   const others = alerts.filter(i => !isBuy(i));
   const quiet = b.items.filter(i => !i.scan || i.scan.status !== 'stale');
 
-  let html = '';
+  let html = proactiveBlock(b);
   if (buys.length) html += `<div class="section-title">💰 买点触发 <span class="cnt">${buys.length}</span></div>` + buys.map(i => card(i, 'hl-buy')).join('');
   if (others.length) html += `<div class="section-title">🔔 其他预警 <span class="cnt">${others.length}</span></div>` + others.map(i => card(i, 'hl')).join('');
   html += rsTable(b.items);
@@ -158,6 +185,82 @@ function render(b) {
   if (!alerts.length && !quiet.length) html = '<div class="empty"><div class="icon">📭</div><p>没有监控中的股票</p></div>';
 
   document.getElementById('content').innerHTML = html;
+}
+
+// ── 主动提醒：左侧区+极度悲观 / 财报后重算右侧上限 / 催化剂日历 ──
+function sgn(x) { return x == null ? '—' : `${x >= 0 ? '+' : ''}${x}%`; }
+function chgSpan(x) { return x == null ? '' : `<span class="${x >= 0 ? 'chg-up' : 'chg-down'}">${sgn(x)}</span>`; }
+function symLink(sym) { return `<span class="sym"><a href="./#s-${esc(sym)}">${esc(sym)}</a></span>`; }
+
+function proactiveBlock(b) {
+  const a = b.alerts;
+  let h = `<div class="section-title">🧭 主动提醒 <span class="cnt">${a ? a.counts.total : 0}</span></div>`;
+  if (!a) return h + `<div class="pa-box"><div class="pa-none">这期简报生成时还没有主动提醒功能，点右上角「重新生成简报」。</div></div>`;
+  const th = a.thresholds || {};
+
+  // ① 左侧区 + 极度悲观
+  h += `<div class="pa-box"><div class="pa-sub">① 左侧区 + 极度悲观 <span class="cnt">${a.starter.length}</span>
+    <span class="hint">价格在买入区间内，且近 ${th.drop_window_days} 个交易日${th.drop_basis === 'start' ? '下跌' : '从高点回撤'} ≥${th.drop_pct}%，或单日跌 ≥${th.single_day_drop_pct}%（未收复）</span></div>`;
+  if (!a.starter.length) h += `<div class="pa-none">今天没有。</div>`;
+  for (const x of a.starter) {
+    const flags = [
+      x.held ? `<span class="chip">已持有 ${esc(x.held)} 股</span>` : '',
+      x.status ? `<span class="chip">${esc(x.status)}</span>` : '',
+    ].join('');
+    const ne = x.next_earnings;
+    h += `<div class="pa-item">
+      <div class="row-head">${symLink(x.symbol)}<span class="nm">${esc(x.name)}</span>${flags}
+        <span class="px">${x.price} ${esc(x.currency || '')} ${chgSpan(x.last_chg_pct)}</span></div>
+      <div class="pa-line">📍 区间：${esc(x.zone)} <span style="color:var(--muted)">（${esc(x.zone_source)}${x.zone_updated ? '，' + esc(x.zone_updated) + ' 设' : ''}）</span>
+        ${x.zone_stale_days ? `<span class="pa-warn">· 区间 ${x.zone_stale_days} 天没更新，可能过时</span>` : ''}</div>
+      ${x.triggers.map(t => `<div class="pa-line">📉 ${esc(t)}</div>`).join('')}
+      <div class="pa-line act">→ ${esc(x.text)}${ne && ne.days != null && ne.days >= 0 ? `　<span style="color:var(--muted);font-weight:500">下次财报 ${esc(ne.date)}${ne.estimate ? '（估计）' : ''}，${ne.days} 天后；财报前仓位上限 = 计划的 1/3</span>` : ''}</div>
+    </div>`;
+  }
+  h += `</div>`;
+
+  // ② 财报后重算右侧上限
+  h += `<div class="pa-box"><div class="pa-sub">② 财报后需要重算右侧上限 <span class="cnt">${a.recalc.length}</span>
+    <span class="hint">alerts.json 里有右侧上限/确认条件的股票，财报反应日起 ${th.recalc_window_days} 个交易日内</span></div>`;
+  if (!a.recalc.length) h += `<div class="pa-none">今天没有。</div>`;
+  for (const x of a.recalc) {
+    const dayChip = x.pending ? `<span class="chip chip-new">已发布 · 首个交易日未收盘</span>`
+      : `<span class="chip ${x.day_n === 1 ? 'chip-new' : ''}">${x.day_n === 1 ? '🆕 财报后第一天' : `财报后第 ${x.day_n} 个交易日`}</span>`;
+    const capTxt = x.cap != null
+      ? `右侧上限 <b>${x.cap}</b> · 现价${x.dist_to_cap_pct >= 0 ? '高于' : '低于'}上限 <b>${Math.abs(x.dist_to_cap_pct)}%</b>${x.dist_to_cap_pct >= 0 ? '（已超上限：不追；重算后再定）' : ''}`
+      : '没有价格上限（只有条件）';
+    h += `<div class="pa-item">
+      <div class="row-head">${symLink(x.symbol)}<span class="nm">${esc(x.name)}</span>${dayChip}
+        ${x.status ? `<span class="chip">${esc(x.status)}</span>` : ''}
+        <span class="px">${x.price} ${esc(x.currency || '')} ${chgSpan(x.last_chg_pct)}</span></div>
+      <div class="pa-line">🗓 财报 ${esc(x.earnings_date)}${x.earnings_time_et ? ' ' + esc(x.earnings_time_et) + ' 美东' : ''}（${esc(x.session)}；来源：${esc(x.earnings_source)}）${x.earnings_headline ? `<span style="color:var(--muted)"> · 依据新闻：${esc(x.earnings_headline)}</span>` : ''}</div>
+      ${x.pending ? '' : `<div class="pa-line">📊 反应日 ${esc(x.reaction_date)} 涨跌 ${chgSpan(x.reaction_chg_pct)} · 财报以来 ${chgSpan(x.since_earnings_pct)}</div>`}
+      <div class="pa-line">🎯 ${capTxt}</div>
+      ${x.condition ? `<div class="pa-line muted">确认条件：${esc(x.condition)}</div>` : ''}
+      <div class="pa-line act recalc">→ 需要重算右侧上限：用新财报重估价值，核对确认条件是否被回答，再更新上限${x.source ? `<span style="color:var(--muted);font-weight:500">（出处 ${esc(x.source)}）</span>` : ''}</div>
+    </div>`;
+  }
+  h += `</div>`;
+
+  // ③ 催化剂日历
+  const cal = a.catalysts || { upcoming: [], later: [] };
+  const calRow = c => `<tr>
+      <td class="d">${esc(c.date.slice(5))}</td><td class="left">${c.days === 0 ? '今天' : c.days + ' 天后'}</td>
+      <td><b>${esc(c.title)}</b> ${c.confirmed ? '<span class="chip chip-ok">已确认</span>' : '<span class="chip chip-tbd">日期待确认</span>'}
+        ${c.auto ? '<span class="chip">雅虎自动</span>' : ''}
+        ${(c.symbols || []).length ? `<span style="color:var(--muted);font-size:12px"> · ${c.symbols.map(esc).join(' / ')}</span>` : ''}
+        ${c.yahoo_hint ? `<span style="color:var(--muted);font-size:12px"> · ${esc(c.yahoo_hint)}</span>` : ''}
+        ${c.note ? `<div class="pa-line muted">${esc(c.note)}</div>` : ''}</td>
+      <td>${c.source ? `<a href="${esc(c.source)}" target="_blank" rel="noopener">来源</a>` : ''}</td></tr>`;
+  h += `<div class="pa-box"><div class="pa-sub">③ 催化剂日历（未来 ${cal.horizon_days || th.catalyst_horizon_days} 天） <span class="cnt">${cal.upcoming.length}</span>
+    <span class="hint">手工维护：app/config/catalysts.json</span></div>`;
+  h += cal.upcoming.length ? `<table class="cal-table">${cal.upcoming.map(calRow).join('')}</table>` : `<div class="pa-none">未来 ${cal.horizon_days} 天没有登记的事件。</div>`;
+  if (cal.later && cal.later.length) h += `<div class="pa-line muted" style="margin-bottom:10px">更远：${cal.later.map(c => `${esc(c.date)} ${esc(c.title)}${c.confirmed ? '' : '（待确认）'}`).join(' · ')}</div>`;
+  h += `</div>`;
+
+  h += `<p class="pa-foot">阈值和右侧上限在 app/config/alerts.json，日历在 app/config/catalysts.json，改完下次生成简报自动生效。只是提醒，不是买卖指令；按规程只在左侧区内买，财报前不超过计划的 1/3。`
+    + (a.errors && a.errors.length ? ` <span class="pa-warn">⚠️ ${a.errors.map(esc).join('；')}</span>` : '') + `</p>`;
+  return h;
 }
 
 // ── 相对强弱：个股 vs 板块 ETF ──
